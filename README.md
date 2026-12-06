@@ -59,3 +59,5 @@ With `MMAP_LIB_PATH` set, run `deno task bench:cycle` for a separate 1 GiB write
 The loader trusts an explicit `MMAP_LIB_PATH`. Set it only to a library you trust. Published builds otherwise use a per-user cache. You can override its location with `MMAP_CACHE_DIR`. Use a directory writable only by trusted principals.
 
 The release workflow builds and runs public API tests for every platform in `src/platforms.json`. `deno task gen:checksums artifacts checksums.json` requires exactly the release binaries listed in that file. Tag builds publish the binaries to GitHub and test a cold download followed by offline cache reuse before publishing to JSR.
+
+The RustSec job checks the committed `ffi/Cargo.lock` on every branch push, pull request, and release tag. It checks all locked Rust dependencies against the current advisory database. A failed audit blocks release publication.

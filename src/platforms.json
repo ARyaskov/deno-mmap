@@ -15,7 +15,7 @@
       "asset": "deno_mmap_ffi-linux-x86_64.so"
     },
     {
-      "runner": "macos-14",
+      "runner": "macos-26",
       "os": "darwin",
       "arch": "aarch64",
       "target": "aarch64-apple-darwin",
