@@ -88,16 +88,16 @@ async function resolveLibrary(): Promise<string> {
 }
 
 const symbols = {
-  mmap_v3_open: {
+  mmap_open: {
     parameters: ["buffer", "u8", "u64", "buffer", "buffer"],
     result: "i32",
   },
-  mmap_v3_copy: {
+  mmap_copy: {
     parameters: ["pointer", "usize", "buffer", "usize", "u8"],
     result: "void",
   },
-  mmap_v3_flush: { parameters: ["pointer", "usize", "usize"], result: "i32" },
-  mmap_v3_close: { parameters: ["pointer", "usize"], result: "i32" },
+  mmap_flush: { parameters: ["pointer", "usize", "usize"], result: "i32" },
+  mmap_close: { parameters: ["pointer", "usize"], result: "i32" },
 } as const satisfies Deno.ForeignLibraryInterface
 
 export async function loadLibrary() {
@@ -105,6 +105,6 @@ export async function loadLibrary() {
   try {
     return Deno.dlopen(path, symbols)
   } catch (cause) {
-    throw new Error(`Cannot load mmap ABI v3 from ${path}`, { cause })
+    throw new Error(`Cannot load mmap native library from ${path}`, { cause })
   }
 }

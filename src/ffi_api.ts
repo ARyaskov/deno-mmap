@@ -60,7 +60,7 @@ async function openMapping(
   const lib = await getLibrary()
   const { symbols } = lib
   const out = new BigUint64Array(2)
-  const rc = symbols.mmap_v3_open(
+  const rc = symbols.mmap_open(
     new TextEncoder().encode(path + "\0"),
     Number(writable),
     minimum,
@@ -72,7 +72,7 @@ async function openMapping(
   const ptr = Deno.UnsafePointer.create(address)
   if (!ptr) throw new Error("Native library returned an empty mapping pointer")
   if (len > BigInt(Number.MAX_SAFE_INTEGER)) {
-    checkStatus(symbols.mmap_v3_close(ptr, len), "close", path)
+    checkStatus(symbols.mmap_close(ptr, len), "close", path)
     throw new RangeError(
       "Mapping length cannot be represented as a safe integer",
     )
@@ -161,7 +161,7 @@ export async function write(
     const buffer = view.buffer instanceof ArrayBuffer
       ? view as Uint8Array<ArrayBuffer>
       : new Uint8Array(view)
-    state.lib.symbols.mmap_v3_copy(state.ptr, start, buffer, BigInt(length), 1)
+    state.lib.symbols.mmap_copy(state.ptr, start, buffer, BigInt(length), 1)
   }
   return length
 }
@@ -181,7 +181,7 @@ export async function read(
     const buffer = shared
       ? new Uint8Array(length)
       : view as Uint8Array<ArrayBuffer>
-    state.lib.symbols.mmap_v3_copy(state.ptr, start, buffer, BigInt(length), 0)
+    state.lib.symbols.mmap_copy(state.ptr, start, buffer, BigInt(length), 0)
     if (shared) view.set(buffer)
   }
   return length
@@ -201,7 +201,7 @@ export async function flush(
   checkRange(state, start, len)
   if (len !== 0n) {
     checkStatus(
-      state.lib.symbols.mmap_v3_flush(state.ptr, start, len),
+      state.lib.symbols.mmap_flush(state.ptr, start, len),
       "flush",
       h.path,
     )
@@ -212,7 +212,7 @@ export async function close(h: MmapHandle): Promise<void> {
   const state = mappings.get(h)
   if (!state) return
   checkStatus(
-    state.lib.symbols.mmap_v3_close(state.ptr, state.len),
+    state.lib.symbols.mmap_close(state.ptr, state.len),
     "close",
     h.path,
   )

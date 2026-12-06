@@ -42,7 +42,7 @@ The library serializes its own file resize decisions. Coordinate access with oth
 
 ## Build and test
 
-The release targets are Windows x86-64, Linux x86-64, and macOS arm64. Building the native library requires Rust 1.100 or newer and uses Edition 2024. CI builds and tests with Rust 1.100.0 to verify the minimum. The package requires the matching ABI v3 library. Rebuild older local libraries before using them with a local override.
+The release targets are Windows x86-64, Linux x86-64, and macOS arm64. Building the native library requires Rust 1.100 or newer and uses Edition 2024. CI builds and tests with Rust 1.100.0 to verify the minimum. For a local override, build the native library from the same revision as the Deno wrapper.
 
 On Windows with PowerShell 7:
 

@@ -103,7 +103,7 @@ fn open_mapping(path: &str, access: Access, minimum: u64) -> Result<Mapping, Ope
 /// The path must point to a readable NUL-terminated string for the duration of
 /// this call. Both outputs must be writable, aligned, and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_v3_open(
+pub unsafe extern "C" fn mmap_open(
     path: *const c_char,
     writable: u8,
     minimum: u64,
@@ -143,7 +143,7 @@ pub unsafe extern "C" fn mmap_v3_open(
 /// must be valid for `len` bytes and disjoint. For a write the mapping must
 /// be writable and the buffer readable. For a read the buffer must be writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_v3_copy(
+pub unsafe extern "C" fn mmap_copy(
     base: *mut u8,
     offset: usize,
     buffer: *mut u8,
@@ -171,7 +171,7 @@ pub unsafe extern "C" fn mmap_v3_copy(
 /// For a nonempty range, `base` must identify a live writable view and
 /// the complete range must lie within it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_v3_flush(base: *mut u8, offset: usize, len: usize) -> i32 {
+pub unsafe extern "C" fn mmap_flush(base: *mut u8, offset: usize, len: usize) -> i32 {
     let Some(len) = NonZeroUsize::new(len) else {
         return 0;
     };
@@ -179,13 +179,13 @@ pub unsafe extern "C" fn mmap_v3_flush(base: *mut u8, offset: usize, len: usize)
     unsafe { platform::flush(base, offset, len) }.map_or_else(io_status, |()| 0)
 }
 
-/// Closes a mapping previously returned by `mmap_v3_open`.
+/// Closes a mapping previously returned by `mmap_open`.
 ///
 /// # Safety
 /// The view must be live, unused by other callers, and paired with its
 /// original length. After a successful close the pointer must not be used.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_v3_close(base: *mut c_void, len: usize) -> i32 {
+pub unsafe extern "C" fn mmap_close(base: *mut c_void, len: usize) -> i32 {
     // SAFETY: The caller owns the original live view and is done accessing it.
     unsafe { platform::unmap(base, len) }.map_or_else(io_status, |()| 0)
 }
