@@ -2,7 +2,7 @@
 name = "deno_mmap_ffi"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 license = "MIT"
 description = "Thin ABI mmap/MapViewOfFile wrapper for Deno FFI"
 authors = ["Andrei Riaskov <code@riaskov.com>"]
