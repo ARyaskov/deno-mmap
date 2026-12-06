@@ -1,464 +1,203 @@
-#![allow(non_snake_case)]
-
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_void};
+use std::ffi::{CStr, c_void};
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::ptr;
 
-cfg_if::cfg_if! {
-    if #[cfg(unix)] {
-        use libc::{open, close, lseek, mmap, munmap, PROT_READ, MAP_PRIVATE, SEEK_END};
-    } else if #[cfg(windows)] {
-        use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, CloseHandle};
-        use windows_sys::Win32::System::Memory::{
-            CreateFileMappingA, MapViewOfFile, UnmapViewOfFile,
-            FILE_MAP_READ, PAGE_READONLY, MEMORY_MAPPED_VIEW_ADDRESS
-        };
-        use windows_sys::Win32::Storage::FileSystem::{
-            CreateFileA, GetFileSizeEx, OPEN_EXISTING, FILE_SHARE_READ,
-            FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, OPEN_ALWAYS
-        };
+const INVALID_ARGUMENT: i32 = -1;
+const INVALID_LENGTH: i32 = -2;
+const NOT_REGULAR_FILE: i32 = -3;
+const OS_ERROR: i32 = -4;
+const DEFAULT_SIZE: u64 = 1024 * 1024;
 
-    }
+fn status(error: io::Error) -> i32 {
+    error
+        .raw_os_error()
+        .filter(|&code| code > 0)
+        .unwrap_or(OS_ERROR)
 }
 
-/// Opens a file and maps it into memory for read-only access.
-/// Returns a pointer to the mapped memory, or null on failure.
-/// The file length is written to `len_out`.
+/// Opens a mapping and returns zero on success or an error code.
 ///
-/// Safety: The returned pointer is valid until `mmap_close` is called.
-/// Do not access it after closing.
+/// # Safety
+/// The path must be a valid NUL-terminated UTF-8 string and both outputs
+/// must point to writable storage of the declared types.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_open(path: *const c_char, len_out: *mut usize) -> *mut c_void {
-    unsafe {
-        if path.is_null() || len_out.is_null() {
-            return ptr::null_mut();
-        }
-
-        let c_path = match CStr::from_ptr(path).to_str() {
-            Ok(s) => s,
-            Err(_) => return ptr::null_mut(),
-        };
-
-        cfg_if::cfg_if! {
-                if #[cfg(unix)] {
-                    let fd = open(c_path.as_ptr() as *const i8, libc::O_RDONLY);
-                    if fd < 0 {
-                        return ptr::null_mut();
-                    }
-
-                    let size = lseek(fd, 0, SEEK_END);
-                    if size < 0 {
-                        close(fd);
-                        return ptr::null_mut();
-                    }
-                    *len_out = size as usize;
-
-                    let addr = mmap(
-                        ptr::null_mut(),
-                        *len_out,
-                        PROT_READ,
-                        MAP_PRIVATE,
-                        fd,
-                        0
-                    );
-
-                    close(fd);
-
-                    if addr == libc::MAP_FAILED {
-                        return ptr::null_mut();
-                    }
-
-                    addr
-                } else if #[cfg(windows)] {
-            // Convert Rust &str -> null-terminated C string
-            let c_path_bytes = std::ffi::CString::new(c_path).unwrap();
-
-            // Open file
-            let h_file: HANDLE = CreateFileA(
-                c_path_bytes.as_ptr() as *const u8,
-                FILE_GENERIC_READ,
-                FILE_SHARE_READ,
-                ptr::null_mut(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                ptr::null_mut(),
-            );
-
-            if h_file == INVALID_HANDLE_VALUE {
-                return ptr::null_mut();
-            }
-
-            let mut size: i64 = 0;
-            if GetFileSizeEx(h_file, &mut size) == 0 {
-                CloseHandle(h_file);
-                return ptr::null_mut();
-            }
-            *len_out = size as usize;
-
-            // Create file mapping
-            let h_map: HANDLE = CreateFileMappingA(
-                h_file,
-                ptr::null_mut(),
-                PAGE_READONLY,
-                0,
-                0,
-                ptr::null(),
-            );
-            CloseHandle(h_file);
-
-            if h_map.is_null() {
-                return ptr::null_mut();
-            }
-
-            // Map view
-            let addr: MEMORY_MAPPED_VIEW_ADDRESS = MapViewOfFile(
-                h_map,
-                FILE_MAP_READ,
-                0,
-                0,
-                0,
-            );
-            CloseHandle(h_map);
-
-            if addr.Value.is_null() {
-                return ptr::null_mut();
-            }
-
-            addr.Value
-        }
-            }
-    }
-}
-
-/// Unmaps a previously mapped file.
-///
-/// Safety: `ptr` must be a pointer returned by `mmap_open`
-/// with the same `length` provided by that call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_close(ptr: *mut c_void, _length: usize) {
-    unsafe {
-        if ptr.is_null() {
-            return;
-        }
-
-        cfg_if::cfg_if! {
-            if #[cfg(unix)] {
-                munmap(ptr, _length);
-            } else if #[cfg(windows)] {
-                let view_addr = MEMORY_MAPPED_VIEW_ADDRESS { Value: ptr };
-                UnmapViewOfFile(view_addr);
-            }
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_open_write(path: *const c_char, len_out: *mut usize) -> *mut c_void {
-    unsafe {
-        if path.is_null() || len_out.is_null() {
-            return ptr::null_mut();
-        }
-
-        let c_path = match CStr::from_ptr(path).to_str() {
-            Ok(s) => s,
-            Err(_) => return ptr::null_mut(),
-        };
-
-        cfg_if::cfg_if! {
-            if #[cfg(unix)] {
-                use libc::{ftruncate, O_RDWR, O_CREAT};
-
-                let fd = open(c_path.as_ptr() as *const i8, O_RDWR | O_CREAT, 0o644);
-                if fd < 0 {
-                    return ptr::null_mut();
-                }
-
-                // If file is empty, pre-allocate 1MB by default (can adjust)
-                let size = lseek(fd, 0, SEEK_END);
-                let target_size = if size == 0 { 1024 * 1024 } else { size as usize };
-
-                if ftruncate(fd, target_size as i64) != 0 {
-                    close(fd);
-                    return ptr::null_mut();
-                }
-
-                *len_out = target_size;
-
-                let addr = mmap(
-                    ptr::null_mut(),
-                    *len_out,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    fd,
-                    0
-                );
-
-                close(fd);
-
-                if addr == libc::MAP_FAILED {
-                    return ptr::null_mut();
-                }
-
-                addr
-            } else if #[cfg(windows)] {
-                use windows_sys::Win32::Storage::FileSystem::{SetFilePointerEx, SetEndOfFile, FILE_GENERIC_WRITE};
-
-                let c_path_bytes = std::ffi::CString::new(c_path).unwrap();
-                let h_file: HANDLE = CreateFileA(
-                    c_path_bytes.as_ptr() as *const u8,
-                    FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-                    FILE_SHARE_READ,
-                    ptr::null_mut(),
-                    OPEN_ALWAYS, // Create if not exists
-                    FILE_ATTRIBUTE_NORMAL,
-                    ptr::null_mut(),
-                );
-
-                if h_file == INVALID_HANDLE_VALUE {
-                    return ptr::null_mut();
-                }
-
-                // Determine file size
-                let mut size: i64 = 0;
-                GetFileSizeEx(h_file, &mut size);
-                let target_size = if size == 0 { 1024 * 1024 } else { size as usize };
-
-                // Expand if needed
-                let pos: i64 = target_size as i64;
-                if SetFilePointerEx(h_file, pos, ptr::null_mut(), 0) == 0 || SetEndOfFile(h_file) == 0 {
-                    CloseHandle(h_file);
-                    return ptr::null_mut();
-                }
-
-                *len_out = target_size;
-
-                let h_map: HANDLE = CreateFileMappingA(
-                    h_file,
-                    ptr::null_mut(),
-                    windows_sys::Win32::System::Memory::PAGE_READWRITE,
-                    0,
-                    0,
-                    ptr::null(),
-                );
-                CloseHandle(h_file);
-
-                if h_map.is_null() {
-                    return ptr::null_mut();
-                }
-
-                let addr: MEMORY_MAPPED_VIEW_ADDRESS = MapViewOfFile(
-                    h_map,
-                    windows_sys::Win32::System::Memory::FILE_MAP_WRITE,
-                    0,
-                    0,
-                    0,
-                );
-                CloseHandle(h_map);
-
-                if addr.Value.is_null() {
-                    return ptr::null_mut();
-                }
-
-                addr.Value
-            }
-        }
-    }
-}
-
-/// Write `len` bytes from `src_ptr` into (dst_ptr + offset).
-/// Returns number of bytes written, or 0 on invalid args.
-/// Safety: caller must ensure mapping is large enough for [offset, offset+len).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_write(
-    dst_ptr: *mut core::ffi::c_void,
-    offset: usize,
-    src_ptr: *const u8,
-    len: usize,
-) -> usize {
-    unsafe {
-        if dst_ptr.is_null() || src_ptr.is_null() || len == 0 {
-            return 0;
-        }
-        let dst = (dst_ptr as *mut u8).add(offset);
-        core::ptr::copy_nonoverlapping(src_ptr, dst, len);
-        len
-    }
-}
-
-/// Copies `len` bytes from (src_base + offset) into `dst_ptr`.
-/// Returns number of bytes copied (len) or 0 on invalid args.
-///
-/// Safety:
-/// - `src_base` must be a valid pointer returned by mmap_open / mmap_open_write(_with_size).
-/// - The mapping must be at least `offset + len` bytes long.
-/// - `dst_ptr` must point to a valid, writable buffer of size >= `len`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_read(
-    dst_ptr: *mut u8,
-    src_base: *const core::ffi::c_void,
-    offset: usize,
-    len: usize,
-) -> usize {
-    unsafe {
-        if dst_ptr.is_null() || src_base.is_null() || len == 0 {
-            return 0;
-        }
-        let src = (src_base as *const u8).add(offset);
-        core::ptr::copy_nonoverlapping(src, dst_ptr, len);
-        len
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_flush(
-    base_ptr: *mut core::ffi::c_void,
-    offset: usize,
-    len: usize,
-) -> i32 {
-    unsafe {
-        if base_ptr.is_null() || len == 0 {
-            return -1;
-        }
-        #[cfg(unix)]
-        {
-            use libc::{MS_SYNC, msync};
-            let p = (base_ptr as *mut u8).add(offset) as *mut core::ffi::c_void;
-            let rc = msync(p, len, MS_SYNC);
-            return if rc == 0 { 0 } else { -1 };
-        }
-        #[cfg(windows)]
-        {
-            use core::ffi::c_void;
-            use windows_sys::Win32::System::Memory::FlushViewOfFile;
-            let p = (base_ptr as *const u8).add(offset) as *const c_void;
-            let ok = FlushViewOfFile(p, len);
-            return if ok != 0 { 0 } else { -1 };
-        }
-    }
-}
-
-/// Open (or create) a file and map it read-write, ensuring file size >= `size` if `size > 0`.
-/// Writes the final mapped length to `len_out`. Returns pointer to mapping or null on failure.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap_open_write_with_size(
-    path: *const core::ffi::c_char,
+pub unsafe extern "C" fn mmap_v3_open(
+    path: *const std::ffi::c_char,
+    writable: u8,
+    minimum: u64,
+    base_out: *mut *mut c_void,
     len_out: *mut usize,
-    size: usize,
-) -> *mut core::ffi::c_void {
-    unsafe {
-        use core::ptr;
-        if path.is_null() || len_out.is_null() {
-            return ptr::null_mut();
+) -> i32 {
+    if path.is_null() || base_out.is_null() || len_out.is_null() || writable > 1 {
+        return INVALID_ARGUMENT;
+    }
+    let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+        return INVALID_ARGUMENT;
+    };
+    match open_mapping(path, writable == 1, minimum) {
+        Ok((base, len)) => {
+            unsafe {
+                base_out.write(base);
+                len_out.write(len);
+            }
+            0
         }
+        Err(code) => code,
+    }
+}
 
-        let c_path = match core::ffi::CStr::from_ptr(path).to_str() {
-            Ok(s) => s,
-            Err(_) => return ptr::null_mut(),
-        };
+fn open_mapping(path: &str, writable: bool, minimum: u64) -> Result<(*mut c_void, usize), i32> {
+    // Check before opening so invalid sizes cannot create a file.
+    if minimum > isize::MAX as u64 {
+        return Err(INVALID_LENGTH);
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(writable).create(writable);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o644).custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(status)?;
+    if !file.metadata().map_err(status)?.is_file() {
+        return Err(NOT_REGULAR_FILE);
+    }
 
-        #[cfg(unix)]
-        {
-            use libc::{
-                MAP_SHARED, O_CREAT, O_RDWR, PROT_READ, PROT_WRITE, SEEK_END, close, ftruncate,
-                lseek, mmap, open,
-            };
-            let fd = open(c_path.as_ptr() as *const i8, O_RDWR | O_CREAT, 0o644);
-            if fd < 0 {
-                return ptr::null_mut();
-            }
+    // Serialize size decisions made by library writers. The lock is released
+    // when the file handle is dropped after mapping.
+    if writable {
+        file.lock().map_err(status)?;
+    }
+    let current = file.metadata().map_err(status)?.len();
+    let mut target = current.max(minimum);
+    if writable && target == 0 {
+        target = DEFAULT_SIZE;
+    }
+    if target == 0 || target > isize::MAX as u64 {
+        return Err(INVALID_LENGTH);
+    }
+    if target > current {
+        file.set_len(target).map_err(status)?;
+    }
+    let len = target as usize;
+    map_file(&file, len, writable).map(|base| (base, len))
+}
 
-            let cur = lseek(fd, 0, SEEK_END);
-            if cur < 0 {
-                close(fd);
-                return ptr::null_mut();
-            }
+#[cfg(unix)]
+fn map_file(file: &File, len: usize, writable: bool) -> Result<*mut c_void, i32> {
+    use std::os::fd::AsRawFd;
+    let (protection, flags) = if writable {
+        (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED)
+    } else {
+        (libc::PROT_READ, libc::MAP_PRIVATE)
+    };
+    let base = unsafe { libc::mmap(ptr::null_mut(), len, protection, flags, file.as_raw_fd(), 0) };
+    if base == libc::MAP_FAILED {
+        return Err(status(io::Error::last_os_error()));
+    }
+    if base.is_null() {
+        unsafe { libc::munmap(base, len) };
+        return Err(OS_ERROR);
+    }
+    Ok(base)
+}
 
-            let target = if size > 0 { size } else { cur as usize };
+#[cfg(windows)]
+fn map_file(file: &File, len: usize, writable: bool) -> Result<*mut c_void, i32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_READONLY,
+        PAGE_READWRITE,
+    };
 
-            let target = if target == 0 { 1024 * 1024 } else { target };
+    let (protection, access) = if writable {
+        (PAGE_READWRITE, FILE_MAP_WRITE)
+    } else {
+        (PAGE_READONLY, FILE_MAP_READ)
+    };
+    let map = unsafe {
+        CreateFileMappingW(
+            file.as_raw_handle(),
+            ptr::null(),
+            protection,
+            0,
+            0,
+            ptr::null(),
+        )
+    };
+    if map.is_null() {
+        return Err(status(io::Error::last_os_error()));
+    }
+    let view = unsafe { MapViewOfFile(map, access, 0, 0, len) };
+    let result = if view.Value.is_null() {
+        Err(status(io::Error::last_os_error()))
+    } else {
+        Ok(view.Value)
+    };
+    unsafe { CloseHandle(map) };
+    result
+}
 
-            if (cur as usize) < target {
-                if ftruncate(fd, target as i64) != 0 {
-                    close(fd);
-                    return ptr::null_mut();
-                }
-            }
-            *len_out = target;
+/// # Safety
+/// The range in the live mapping and the buffer must be valid for `len`
+/// bytes and must not overlap. Writes require a writable mapping.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mmap_v3_copy(
+    base: *mut u8,
+    offset: usize,
+    buffer: *mut u8,
+    len: usize,
+    write: u8,
+) {
+    let mapped = unsafe { base.add(offset) };
+    if write == 1 {
+        unsafe { ptr::copy_nonoverlapping(buffer, mapped, len) };
+    } else {
+        unsafe { ptr::copy_nonoverlapping(mapped, buffer, len) };
+    }
+}
 
-            let addr = mmap(
-                ptr::null_mut(),
-                *len_out,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                fd,
-                0,
-            );
-            close(fd);
-            if addr == libc::MAP_FAILED {
-                return ptr::null_mut();
-            }
-            addr
+/// # Safety
+/// `base` must identify a writable view and the range must lie within it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mmap_v3_flush(base: *mut u8, offset: usize, len: usize) -> i32 {
+    #[cfg(unix)]
+    let success = {
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page_size <= 0 {
+            return status(io::Error::last_os_error());
         }
+        let prefix = offset % page_size as usize;
+        let start = unsafe { base.add(offset - prefix) };
+        unsafe { libc::msync(start.cast(), len + prefix, libc::MS_SYNC) == 0 }
+    };
+    #[cfg(windows)]
+    let success = unsafe {
+        windows_sys::Win32::System::Memory::FlushViewOfFile(base.add(offset).cast(), len) != 0
+    };
+    if success {
+        0
+    } else {
+        status(io::Error::last_os_error())
+    }
+}
 
-        #[cfg(windows)]
-        {
-            use core::ptr;
-            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-            use windows_sys::Win32::Storage::FileSystem::{
-                CreateFileA, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-                FILE_SHARE_READ, GetFileSizeEx, OPEN_ALWAYS, SetEndOfFile, SetFilePointerEx,
-            };
-            use windows_sys::Win32::System::Memory::{
-                CreateFileMappingA, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-                PAGE_READWRITE,
-            };
-
-            let c_path_bytes = std::ffi::CString::new(c_path).unwrap();
-            let h_file: HANDLE = CreateFileA(
-                c_path_bytes.as_ptr() as *const u8,
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-                FILE_SHARE_READ,
-                ptr::null_mut(),
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                ptr::null_mut(),
-            );
-            if h_file == INVALID_HANDLE_VALUE {
-                return ptr::null_mut();
-            }
-
-            let mut cur: i64 = 0;
-            let _ = GetFileSizeEx(h_file, &mut cur);
-
-            let mut target = if size > 0 { size as i64 } else { cur };
-            if target == 0 {
-                target = 1024 * 1024;
-            } // default 1 MiB
-
-            if cur < target {
-                // extend file to target
-                if SetFilePointerEx(h_file, target, ptr::null_mut(), 0) == 0
-                    || SetEndOfFile(h_file) == 0
-                {
-                    CloseHandle(h_file);
-                    return ptr::null_mut();
-                }
-            }
-            *len_out = target as usize;
-
-            let h_map: HANDLE =
-                CreateFileMappingA(h_file, ptr::null_mut(), PAGE_READWRITE, 0, 0, ptr::null());
-            CloseHandle(h_file);
-            if h_map.is_null() {
-                return ptr::null_mut();
-            }
-
-            let addr: MEMORY_MAPPED_VIEW_ADDRESS = MapViewOfFile(h_map, FILE_MAP_WRITE, 0, 0, 0);
-            CloseHandle(h_map);
-            if addr.Value.is_null() {
-                return ptr::null_mut();
-            }
-            addr.Value
-        }
+/// # Safety
+/// The view must be live and `len` must be its original length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mmap_v3_close(base: *mut c_void, _len: usize) -> i32 {
+    #[cfg(unix)]
+    let success = unsafe { libc::munmap(base, _len) == 0 };
+    #[cfg(windows)]
+    let success = {
+        use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+        unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base }) != 0 }
+    };
+    if success {
+        0
+    } else {
+        status(io::Error::last_os_error())
     }
 }

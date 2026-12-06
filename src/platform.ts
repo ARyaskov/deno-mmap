@@ -1,26 +1,12 @@
-export type Os = "windows" | "linux" | "darwin"
-export type Arch = "x86_64" | "aarch64"
+import platforms from "./platforms.json" with { type: "json" }
 
-export function currentPlatform(): { os: Os; arch: Arch } {
-  const os = Deno.build.os as Os
-  if (os !== "windows" && os !== "linux" && os !== "darwin") throw new Error(`Unsupported OS: ${os}`)
-  let arch: Arch
-  switch (Deno.build.arch) {
-    case "x86_64":
-      arch = "x86_64"
-      break
-    case "aarch64":
-      arch = "aarch64"
-      break
-    default:
-      throw new Error(`Unsupported arch: ${Deno.build.arch}`)
-  }
-  return { os, arch }
-}
+export const releasePlatforms = platforms.include
 
-export function assetName(crateName = "mmap_ffi"): string {
-  const { os, arch } = currentPlatform()
-  const ext = os === "windows" ? "dll" : os === "linux" ? "so" : "dylib"
-  const osTag = os === "darwin" ? "macos" : os
-  return `${crateName}-${osTag}-${arch}.${ext}`
+export function assetName(): string {
+  const { os, arch } = Deno.build
+  const platform = releasePlatforms.find((entry) =>
+    entry.os === os && entry.arch === arch
+  )
+  if (!platform) throw new Error(`Unsupported platform: ${os}/${arch}`)
+  return platform.asset
 }
